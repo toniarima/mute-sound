@@ -1,0 +1,15 @@
+{
+  "name": "Mute Voice Sounds",
+  "description": "Choose which voice channel sounds to mute: mute, deafen, join, leave and more.",
+  "authors": [
+    {
+      "name": "me",
+      "id": "0"
+    }
+  ],
+  "main": "index.js",
+  "hash": "3fae55b7f553f65cf914103274ed23b0610f1ba7a040c581d9bf1603ba67ba86",
+  "vendetta": {
+    "icon": "BellSlashIcon"
+  }
+}
