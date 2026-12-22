@@ -106,6 +106,7 @@
 
   var stores = {};
   var before = null;
+  var joining = null;
   var changes = {}; // kind -> { time, self, other }
 
   function ask(store, method, arg) {
@@ -127,16 +128,7 @@
     var me = ask("AuthenticationStore", "getId");
     var channel = ask("SelectedChannelStore", "getVoiceChannelId") || null;
     var location = ask("EmbeddedActivitiesStore", "getConnectedActivityLocation");
-    var members = {};
-    var rtc = {};
     var activities = {};
-
-    if (channel) {
-      Object.keys(ask("VoiceStateStore", "getVoiceStatesForChannel", channel) || {}).forEach(function (id) {
-        members[id] = true;
-      });
-      Array.from(ask("RTCConnectionStore", "getUserIds") || []).forEach(function (id) { rtc[id] = true; });
-    }
 
     [channel, ask("SelectedChannelStore", "getChannelId"), location && location.channel_id].forEach(function (id) {
       if (!id) return;
@@ -152,8 +144,6 @@
       channel: channel,
       textChannel: ask("SelectedChannelStore", "getChannelId"),
       rtcState: ask("RTCConnectionStore", "getState"),
-      members: members,
-      rtc: rtc,
       streams: channel ? owners(ask("ApplicationStreamingStore", "getAllApplicationStreamsForChannel", channel)) : {},
       watching: owners(ask("ApplicationStreamingStore", "getAllActiveStreams")),
       activities: activities,
@@ -168,9 +158,9 @@
     c[mine ? "self" : "other"] = true;
   }
 
-  function added(kind, from, to, me, skipMe) {
+  function added(kind, from, to, me) {
     Object.keys(to).forEach(function (id) {
-      if (!from[id] && !(skipMe && id === me)) record(kind, id === me);
+      if (!from[id]) record(kind, id === me);
     });
   }
 
@@ -179,11 +169,14 @@
     var b = before = look();
     if (!a) return;
 
-    if (a.rtcState !== b.rtcState && b.rtcState !== "DISCONNECTED") record("join", true);
+    // Your own join sound can come at the start or the end of connecting, so
+    // remember that you are joining until that sound has been asked for.
+    if (!b.channel) joining = null;
+    else if (a.channel !== b.channel || (a.rtcState === "DISCONNECTED" && b.rtcState !== "DISCONNECTED") ||
+      (a.rtcState === "RTC_CONNECTED" && b.rtcState !== "RTC_CONNECTED")) joining = { until: 0 };
+    if (joining && !joining.until && b.rtcState === "RTC_CONNECTED" && a.rtcState !== "RTC_CONNECTED") joining.until = Date.now() + 3000;
 
     if (a.channel && a.channel === b.channel) {
-      added("join", a.members, b.members, b.me, true);
-      if (a.rtcState === b.rtcState) added("join", a.rtc, b.rtc, b.me, true);
       added("stream_start", a.streams, b.streams, b.me);
       added("stream_end", b.streams, a.streams, b.me);
       added("stream_end", b.watching, a.watching, b.me);
@@ -217,6 +210,11 @@
     var shared = SHARED[sound];
     if (!shared) return [];
     safeTrack();
+    if (sound === "user_join") {
+      var mine = joining && (!joining.until || Date.now() <= joining.until);
+      joining = null;
+      return [mine ? shared[1] : shared[2]];
+    }
     var change = changes[shared[0]];
     delete changes[shared[0]];
     if (change && Date.now() - change.time <= WINDOW) {
@@ -412,12 +410,12 @@
 
   // ---- Start / stop -----------------------------------------------------------------
 
-  var WATCHED = ["SelectedChannelStore", "VoiceStateStore", "RTCConnectionStore", "ApplicationStreamingStore", "EmbeddedActivitiesStore", "FramesStore"];
+  var WATCHED = ["SelectedChannelStore", "RTCConnectionStore", "ApplicationStreamingStore", "EmbeddedActivitiesStore", "FramesStore"];
   var undo = [];
 
   function stop() {
     undo.splice(0).reverse().forEach(function (fn) { try { fn(); } catch (e) {} });
-    before = null;
+    before = joining = null;
     changes = {};
     setCallMode = next = null;
     volumeWorks = false;
