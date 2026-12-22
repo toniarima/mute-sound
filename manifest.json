@@ -1,14 +1,14 @@
 {
   "name": "Mute Voice Sounds",
-  "description": "Version 11. Set the volume of each voice channel sound, or mute it. Separate for you and other people. Also has voice quality options.",
+  "description": "Version 12. Set the volume of each voice channel sound, better music quality in calls, and mic settings.",
   "authors": [
     {
       "name": "me",
       "id": "0"
     }
   ],
-  "main": "v11.js",
-  "hash": "0e54314aef2ccbf272202d9f3e9fdac946850b9719861b92c35bd4080d1f2ac0",
+  "main": "v12.js",
+  "hash": "88d1245a897862f025c2718030fe8cf769da986da01d6901e72de78d73954611",
   "vendetta": {
     "icon": "BellSlashIcon"
   }
