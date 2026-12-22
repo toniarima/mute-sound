@@ -228,9 +228,10 @@
 
   function volumeFor(sound) {
     var keys = keysFor(sound);
-    if (!keys.length) return 100;
+    if (!keys.length) return null;
     // If it could be either, use the louder one so nothing goes missing.
-    return Math.max.apply(null, keys.map(function (key) { return level(byKey[key]); }));
+    var row = keys.map(function (key) { return byKey[key]; }).reduce(function (a, b) { return level(b) > level(a) ? b : a; });
+    return { level: level(row), label: row[1] };
   }
 
   // ---- Volume ---------------------------------------------------------------
@@ -240,35 +241,62 @@
   var volumeWorks = false;
   var soundUtils = null;
 
+  function say(text) {
+    if (option("test_mode", false)) vendetta.ui.toasts.showToast(text);
+  }
+
   function setupVolume(unpatches) {
     soundUtils = vendetta.metro.findByProps("playSound", "createSound");
     var mod = vendetta.metro.findByProps("MobileAudioSound");
     var proto = mod && mod.MobileAudioSound && mod.MobileAudioSound.prototype;
+    if (!proto && soundUtils) {
+      // Making a sound object loads nothing until it is played.
+      proto = Object.getPrototypeOf(soundUtils.createSound("mute", "mute", 0));
+    }
     if (!proto || typeof proto.play !== "function") return;
 
     ["play", "loop", "playWithListener"].forEach(function (name) {
       if (typeof proto[name] !== "function") return;
-      unpatches.push(vendetta.patcher.before(name, proto, function () {
+      unpatches.push(vendetta.patcher.instead(name, proto, function (args, orig) {
+        var self = this;
         var wanted = next;
         next = null;
-        if (!wanted || Date.now() - wanted.time > 100 || String(this.name).slice(-wanted.sound.length) !== wanted.sound) {
-          if (normal.has(this)) this.volume = normal.get(this); // back at 100%
-          return;
+        if (!wanted || Date.now() - wanted.time > 100 || String(self.name).slice(-wanted.sound.length) !== wanted.sound) {
+          return orig.apply(self, args);
         }
-        if (!normal.has(this)) normal.set(this, this.volume);
+        if (!normal.has(self)) normal.set(self, self.volume);
         // Squared, because ears hear 50% amplitude as much louder than half.
-        this.volume = normal.get(this) * Math.pow(wanted.level / 100, 2);
+        self.volume = normal.get(self) * Math.pow(wanted.level / 100, 2);
+        var result = orig.apply(self, args);
+        if (name === "play") checkLoaded(self, wanted);
+        else say(wanted.sound + ": " + wanted.level + "%");
+        return result;
       }));
     });
     volumeWorks = true;
   }
 
+  // Seasonal sound packs can point at files that do not load. Use the normal sound then.
+  function checkLoaded(sound, wanted) {
+    if (typeof sound.ensureSound !== "function") return;
+    var label = wanted.label || wanted.sound;
+    sound.ensureSound().then(function (loaded) {
+      if (loaded) return say(label + ": played at " + wanted.level + "% (" + sound.name + ")");
+      if (sound.name === wanted.sound || !soundUtils) return say(label + ": could not load " + sound.name);
+      say(label + ": " + sound.name + " failed, using the normal sound");
+      soundUtils.createSound(wanted.sound, wanted.sound, sound.volume).play();
+    }).catch(function (e) { say(label + ": error " + e); });
+  }
+
   function preview(row) {
-    if (!volumeWorks || !soundUtils || row[0] === "self_calling" || !level(row)) return;
+    if (row[0] === "self_calling" || !level(row)) return;
+    if (!volumeWorks || !soundUtils) return say("Preview is not available in this Discord version");
     var sound = SOUND_OF[row[0]];
     if (!sound) return;
-    next = { sound: sound, level: level(row), time: Date.now() };
-    try { soundUtils.playSound(sound, 0.4); } catch (e) {}
+    next = { sound: sound, level: level(row), time: Date.now(), label: row[1] };
+    try {
+      if (!soundUtils.playSound(sound, 0.4)) say("Discord blocked the sound. Is Streamer Mode on?");
+    } catch (e) { say("Preview error: " + e); }
     next = null;
   }
 
@@ -314,7 +342,7 @@
 
     var original = audio.setCommunicationModeOn;
     unpatches.push(vendetta.patcher.instead("setCommunicationModeOn", audio, function (args, orig) {
-      if (args[0] && option("no_call_mode", false)) return Promise.resolve();
+      if (args[0] && option("no_call_mode", false)) { say("Call mode blocked"); return Promise.resolve(); }
       return orig.apply(audio, args);
     }));
     if (audio.setCommunicationModeOn === original) return; // the patch did not stick
@@ -338,6 +366,9 @@
   function Settings() {
     var refresh = React.useReducer(function (n) { return n + 1; }, 0)[1];
     var ui = vendetta.metro.findByProps("TableSwitchRow", "TableRowGroup");
+    // Revenge's own copy of these components has no slider, so look for it separately.
+    var sliderModule = vendetta.metro.findByProps("TableSliderRow");
+    var SliderRow = sliderModule && sliderModule.TableSliderRow;
 
     function group(title, children) {
       return h(RN.View, { key: title, style: { marginBottom: 24 } },
@@ -358,10 +389,14 @@
     function show(v) { return v < 1 ? "Muted" : Math.round(v) + "%"; }
 
     function slider(key, label, value, onSave) {
-      if (!ui.TableSliderRow || !volumeWorks) {
-        return toggle(key, label, "On = muted", value === 0, function (v) { onSave(v ? 0 : 100); });
+      if (!SliderRow) {
+        // No slider in this Discord version: tap to step 0, 25, 50, 75, 100.
+        return h(ui.TableRow || (vendetta.metro.findByProps("TableRow") || {}).TableRow, {
+          key: key, label: label, subLabel: show(value) + " - tap to change",
+          onPress: function () { onSave(value >= 100 ? 0 : (Math.floor(value / 25) + 1) * 25); refresh(); }
+        });
       }
-      return h(ui.TableSliderRow, {
+      return h(SliderRow, {
         key: key,
         label: label,
         value: value,
@@ -396,6 +431,10 @@
           rows.forEach(function (row) { storage["vol_" + row[0]] = v; });
           preview(byKey.self_mute);
         })
+      ]),
+      group("Help", [
+        toggle("test_mode", "Test mode", "Shows a small message each time a sound plays, is muted or fails",
+          option("test_mode", false), function (v) { storage.test_mode = v; })
       ]),
       GROUPS.map(function (entry) {
         return group(entry[0], entry[1].map(function (row) {
@@ -445,9 +484,10 @@
         next = null;
         if (result) return result;
         try {
-          var volume = volumeFor(args[0]);
-          if (volume < 1) return true;
-          if (volume < 100) next = { sound: args[0], level: volume, time: Date.now() };
+          var v = volumeFor(args[0]);
+          if (!v) return result;
+          if (v.level < 1) { say(v.label + ": muted"); return true; }
+          next = { sound: args[0], level: v.level, time: Date.now(), label: v.label };
         } catch (e) {}
         return result;
       }));
