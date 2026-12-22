@@ -3,104 +3,465 @@
   var RN = vendetta.metro.common.ReactNative;
   var storage = vendetta.plugin.storage;
   var h = React.createElement;
+  var WINDOW = 1500; // how long a change can explain a sound, in ms
 
-  // [storage key, label, description, Discord sound names, muted by default]
+  // [key, label, muted by default, key used in version 1]
   var GROUPS = [
     ["You", [
-      ["mute", "Mute / unmute", null, ["mute", "unmute"], true],
-      ["deafen", "Deafen / undeafen", null, ["deafen", "undeafen"], true],
-      ["camera", "Camera on / off", null, ["camera_on", "camera_off"], false],
-      ["ptt", "Push to talk", null, ["ptt_start", "ptt_stop"], false],
-      ["disconnect", "Disconnect / reconnect", "Muting this means no sound if your call drops", ["disconnect", "reconnect"], false]
+      ["self_mute", "You mute", true, "mute"],
+      ["self_unmute", "You unmute", true, "mute"],
+      ["self_deafen", "You deafen", true, "deafen"],
+      ["self_undeafen", "You undeafen", true, "deafen"],
+      ["self_join", "You join a channel", true, "join"],
+      ["self_leave", "You leave / call drops", false, "disconnect"],
+      ["self_moved", "You get moved to another channel", false, "moved"],
+      ["self_camera_on", "Your camera turns on", false, "camera"],
+      ["self_camera_off", "Your camera turns off", false, "camera"],
+      ["self_ptt_on", "Push to talk pressed", false, "ptt"],
+      ["self_ptt_off", "Push to talk released", false, "ptt"],
+      ["self_calling", "Ringing when you call someone", false, "calling"],
+      ["self_invited", "Invited to speak on a stage", false, "disconnect"]
     ]],
     ["Other people", [
-      ["join", "Someone joins", "Also the sound when you join", ["user_join"], true],
-      ["leave", "Someone leaves", null, ["user_leave"], true],
-      ["moved", "Moved to another channel", null, ["user_moved"], false]
+      ["other_join", "Someone joins", true, "join"],
+      ["other_leave", "Someone leaves", true, "leave"]
     ]],
-    ["Streams, activities and calls", [
-      ["stream", "Stream starts / ends", null, ["stream_started", "stream_ended"], false],
-      ["viewers", "Stream viewer joins / leaves", null, ["stream_user_joined", "stream_user_left"], false],
-      ["activity", "Activity sounds", null, ["activity_launch", "activity_end", "activity_user_join", "activity_user_left", "activity_user_leave"], false],
-      ["calling", "Outgoing call ringing", null, ["call_calling"], false]
+    ["Your stream", [
+      ["self_stream_start", "You start streaming", false, "stream"],
+      ["self_stream_end", "You stop streaming", false, "stream"],
+      ["self_viewer_join", "Someone starts watching you", false, "viewers"],
+      ["self_viewer_leave", "Someone stops watching you", false, "viewers"]
+    ]],
+    ["Other people's streams", [
+      ["other_stream_start", "Someone starts streaming", false, "stream"],
+      ["other_stream_end", "Someone stops streaming", false, "stream"],
+      ["other_viewer_join", "Viewer joins a stream you watch", false, "viewers"],
+      ["other_viewer_leave", "Viewer leaves a stream you watch", false, "viewers"]
+    ]],
+    ["Activities", [
+      ["self_activity_start", "You open an activity", false, "activity"],
+      ["self_activity_join", "You join someone's activity", false, "activity"],
+      ["self_activity_end", "Your activity closes", false, "activity"],
+      ["other_activity_start", "Someone opens an activity", false, "activity"],
+      ["other_activity_join", "Someone joins your activity", false, "activity"],
+      ["other_activity_leave", "Someone leaves your activity", false, "activity"]
     ]]
   ];
 
+  // Sounds that only ever mean one thing.
+  var FIXED = {
+    mute: "self_mute",
+    unmute: "self_unmute",
+    deafen: "self_deafen",
+    undeafen: "self_undeafen",
+    disconnect: "self_leave",
+    user_moved: "self_moved",
+    camera_on: "self_camera_on",
+    camera_off: "self_camera_off",
+    ptt_start: "self_ptt_on",
+    ptt_stop: "self_ptt_off",
+    call_calling: "self_calling",
+    reconnect: "self_invited",
+    user_leave: "other_leave",
+    activity_end: "self_activity_end",
+    activity_user_left: "other_activity_leave",
+    activity_user_leave: "other_activity_leave"
+  };
+
+  // Sounds Discord shares between you and others: [kind of change, your key, their key].
+  var SHARED = {
+    user_join: ["join", "self_join", "other_join"],
+    stream_started: ["stream_start", "self_stream_start", "other_stream_start"],
+    stream_ended: ["stream_end", "self_stream_end", "other_stream_end"],
+    activity_launch: ["activity_start", "self_activity_start", "other_activity_start"],
+    activity_user_join: ["activity_join", "self_activity_join", "other_activity_join"]
+  };
+
+  var SOUND_OF = {
+    self_viewer_join: "stream_user_joined", other_viewer_join: "stream_user_joined",
+    self_viewer_leave: "stream_user_left", other_viewer_leave: "stream_user_left"
+  };
+  Object.keys(FIXED).forEach(function (sound) { if (!SOUND_OF[FIXED[sound]]) SOUND_OF[FIXED[sound]] = sound; });
+  Object.keys(SHARED).forEach(function (sound) { SOUND_OF[SHARED[sound][1]] = SOUND_OF[SHARED[sound][2]] = sound; });
+
   var rows = [];
-  var bySound = {};
+  var byKey = {};
   GROUPS.forEach(function (group) {
-    group[1].forEach(function (row) {
-      rows.push(row);
-      row[3].forEach(function (sound) { bySound[sound] = row; });
-    });
+    group[1].forEach(function (row) { rows.push(row); byKey[row[0]] = row; });
   });
 
-  function isMuted(row) {
-    var saved = storage[row[0]];
-    return typeof saved === "boolean" ? saved : row[4];
+  // Volume of one sound, 0 (muted) to 100 (Discord's normal volume).
+  function level(row) {
+    var saved = storage["vol_" + row[0]];
+    if (typeof saved === "number") return saved;
+    var muted = typeof storage[row[3]] === "boolean" ? storage[row[3]] : row[2]; // version 1 switch
+    return muted ? 0 : 100;
   }
 
-  var unpatch = null;
+  function option(key, fallback) {
+    return typeof storage[key] === "boolean" ? storage[key] : fallback;
+  }
+
+  // ---- Who caused the sound? ------------------------------------------------
+
+  var stores = {};
+  var before = null;
+  var changes = {}; // kind -> { time, self, other }
+
+  function ask(store, method, arg) {
+    try {
+      var s = stores[store];
+      return s && typeof s[method] === "function" ? s[method](arg) : undefined;
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  function owners(streams) {
+    var out = {};
+    (streams || []).forEach(function (s) { if (s && s.ownerId) out[s.ownerId] = true; });
+    return out;
+  }
+
+  function look() {
+    var me = ask("AuthenticationStore", "getId");
+    var channel = ask("SelectedChannelStore", "getVoiceChannelId") || null;
+    var location = ask("EmbeddedActivitiesStore", "getConnectedActivityLocation");
+    var members = {};
+    var rtc = {};
+    var activities = {};
+
+    if (channel) {
+      Object.keys(ask("VoiceStateStore", "getVoiceStatesForChannel", channel) || {}).forEach(function (id) {
+        members[id] = true;
+      });
+      Array.from(ask("RTCConnectionStore", "getUserIds") || []).forEach(function (id) { rtc[id] = true; });
+    }
+
+    [channel, ask("SelectedChannelStore", "getChannelId"), location && location.channel_id].forEach(function (id) {
+      if (!id) return;
+      Array.from(ask("EmbeddedActivitiesStore", "getEmbeddedActivitiesForChannel", id) || []).forEach(function (a) {
+        var users = {};
+        Array.from((a && a.userIds) || []).forEach(function (u) { users[u] = true; });
+        activities[id + ":" + a.applicationId + ":" + a.launchId] = users;
+      });
+    });
+
+    return {
+      me: me,
+      channel: channel,
+      textChannel: ask("SelectedChannelStore", "getChannelId"),
+      rtcState: ask("RTCConnectionStore", "getState"),
+      members: members,
+      rtc: rtc,
+      streams: channel ? owners(ask("ApplicationStreamingStore", "getAllApplicationStreamsForChannel", channel)) : {},
+      watching: owners(ask("ApplicationStreamingStore", "getAllActiveStreams")),
+      activities: activities,
+      inActivity: !!location || !!ask("FramesStore", "getMainFrame")
+    };
+  }
+
+  function record(kind, mine) {
+    var now = Date.now();
+    var c = changes[kind];
+    if (!c || c.time !== now) c = changes[kind] = { time: now, self: false, other: false };
+    c[mine ? "self" : "other"] = true;
+  }
+
+  function added(kind, from, to, me, skipMe) {
+    Object.keys(to).forEach(function (id) {
+      if (!from[id] && !(skipMe && id === me)) record(kind, id === me);
+    });
+  }
+
+  function track() {
+    var a = before;
+    var b = before = look();
+    if (!a) return;
+
+    if (a.rtcState !== b.rtcState && b.rtcState !== "DISCONNECTED") record("join", true);
+
+    if (a.channel && a.channel === b.channel) {
+      added("join", a.members, b.members, b.me, true);
+      if (a.rtcState === b.rtcState) added("join", a.rtc, b.rtc, b.me, true);
+      added("stream_start", a.streams, b.streams, b.me);
+      added("stream_end", b.streams, a.streams, b.me);
+      added("stream_end", b.watching, a.watching, b.me);
+    }
+
+    if (!a.inActivity && b.inActivity) record("activity_start", true);
+    if (a.channel === b.channel && a.textChannel === b.textChannel) {
+      Object.keys(b.activities).forEach(function (key) {
+        var users = b.activities[key];
+        if (a.activities[key]) added("activity_join", a.activities[key], users, b.me);
+        else record("activity_start", !!users[b.me]);
+      });
+    }
+  }
+
+  function safeTrack() {
+    try { track(); } catch (e) { before = null; }
+  }
+
+  function keysFor(sound) {
+    if (FIXED[sound]) return [FIXED[sound]];
+
+    if (sound === "stream_user_joined" || sound === "stream_user_left") {
+      var me = ask("AuthenticationStore", "getId");
+      var active = ask("ApplicationStreamingStore", "getAllActiveStreams") || [];
+      var stream = active.length === 1 ? active[0] : ask("ApplicationStreamingStore", "getCurrentUserActiveStream");
+      var side = stream && stream.ownerId === me ? "self" : "other";
+      return [side + (sound === "stream_user_joined" ? "_viewer_join" : "_viewer_leave")];
+    }
+
+    var shared = SHARED[sound];
+    if (!shared) return [];
+    safeTrack();
+    var change = changes[shared[0]];
+    delete changes[shared[0]];
+    if (change && Date.now() - change.time <= WINDOW) {
+      var keys = [];
+      if (change.self) keys.push(shared[1]);
+      if (change.other) keys.push(shared[2]);
+      return keys;
+    }
+    return [shared[1], shared[2]];
+  }
+
+  function volumeFor(sound) {
+    var keys = keysFor(sound);
+    if (!keys.length) return 100;
+    // If it could be either, use the louder one so nothing goes missing.
+    return Math.max.apply(null, keys.map(function (key) { return level(byKey[key]); }));
+  }
+
+  // ---- Volume ---------------------------------------------------------------
+
+  var next = null;             // volume for the sound Discord is about to play
+  var normal = new WeakMap();  // Discord's own volume for each sound object
+  var volumeWorks = false;
+  var soundUtils = null;
+
+  function setupVolume(unpatches) {
+    soundUtils = vendetta.metro.findByProps("playSound", "createSound");
+    var mod = vendetta.metro.findByProps("MobileAudioSound");
+    var proto = mod && mod.MobileAudioSound && mod.MobileAudioSound.prototype;
+    if (!proto || typeof proto.play !== "function") return;
+
+    ["play", "loop", "playWithListener"].forEach(function (name) {
+      if (typeof proto[name] !== "function") return;
+      unpatches.push(vendetta.patcher.before(name, proto, function () {
+        var wanted = next;
+        next = null;
+        if (!wanted || Date.now() - wanted.time > 100 || String(this.name).slice(-wanted.sound.length) !== wanted.sound) {
+          if (normal.has(this)) this.volume = normal.get(this); // back at 100%
+          return;
+        }
+        if (!normal.has(this)) normal.set(this, this.volume);
+        // Squared, because ears hear 50% amplitude as much louder than half.
+        this.volume = normal.get(this) * Math.pow(wanted.level / 100, 2);
+      }));
+    });
+    volumeWorks = true;
+  }
+
+  function preview(row) {
+    if (!volumeWorks || !soundUtils || row[0] === "self_calling" || !level(row)) return;
+    var sound = SOUND_OF[row[0]];
+    if (!sound) return;
+    next = { sound: sound, level: level(row), time: Date.now() };
+    try { soundUtils.playSound(sound, 0.4); } catch (e) {}
+    next = null;
+  }
+
+  // ---- Voice quality ----------------------------------------------------------
+
+  var audio = null;
+  var setCallMode = null; // the original function
+  var status = { caps: false, callMode: false };
+
+  function engine() {
+    return ask("MediaEngineStore", "getMediaEngine");
+  }
+
+  function liftCaps() {
+    var e = engine();
+    if (!e || !status.caps || !option("full_quality", true)) return;
+    try { e.setVoiceSampleRateCap(0); e.setVoiceChannelCountCap(0); } catch (err) {}
+  }
+
+  function applyCallMode() {
+    if (!setCallMode || !ask("SelectedChannelStore", "getVoiceChannelId")) return;
+    try {
+      var result = setCallMode.call(audio, !option("no_call_mode", false));
+      if (result && result.catch) result.catch(function () {});
+    } catch (e) {}
+  }
+
+  function setupAudio(unpatches) {
+    var e = engine();
+    if (e && typeof e.setVoiceSampleRateCap === "function" && typeof e.setVoiceChannelCountCap === "function") {
+      ["setVoiceSampleRateCap", "setVoiceChannelCountCap"].forEach(function (name) {
+        unpatches.push(vendetta.patcher.before(name, e, function (args) {
+          if (option("full_quality", true)) args[0] = 0; // 0 = no limit
+        }));
+      });
+      status.caps = true;
+      liftCaps();
+    }
+
+    try { audio = RN.TurboModuleRegistry.get("NativeAudioManagerModule"); } catch (err) {}
+    if (!audio) audio = RN.NativeModules && RN.NativeModules.NativeAudioManagerModule;
+    if (!audio || typeof audio.setCommunicationModeOn !== "function") return;
+
+    var original = audio.setCommunicationModeOn;
+    unpatches.push(vendetta.patcher.instead("setCommunicationModeOn", audio, function (args, orig) {
+      if (args[0] && option("no_call_mode", false)) return Promise.resolve();
+      return orig.apply(audio, args);
+    }));
+    if (audio.setCommunicationModeOn === original) return; // the patch did not stick
+    setCallMode = original;
+    status.callMode = true;
+
+    if (typeof audio.setActiveAudioDevice === "function") {
+      unpatches.push(vendetta.patcher.instead("setActiveAudioDevice", audio, function (args, orig) {
+        // Choosing a call device would pull the phone back into call audio.
+        if (option("no_call_mode", false)) return Promise.resolve(true);
+        return orig.apply(audio, args);
+      }));
+    }
+    if (option("no_call_mode", false)) applyCallMode();
+  }
+
+  // ---- Settings page ------------------------------------------------------------
+
+  var timers = {};
 
   function Settings() {
     var refresh = React.useReducer(function (n) { return n + 1; }, 0)[1];
     var ui = vendetta.metro.findByProps("TableSwitchRow", "TableRowGroup");
-    var Group = ui.TableRowGroup;
-    var Switch = ui.TableSwitchRow;
-    var allMuted = rows.every(isMuted);
 
     function group(title, children) {
       return h(RN.View, { key: title, style: { marginBottom: 24 } },
-        h.apply(null, [Group, { title: title }].concat(children)));
+        h.apply(null, [ui.TableRowGroup, { title: title }].concat(children)));
+    }
+
+    function toggle(key, label, subLabel, value, onChange, disabled) {
+      return h(ui.TableSwitchRow, {
+        key: key,
+        label: label,
+        subLabel: subLabel || undefined,
+        value: value,
+        disabled: !!disabled,
+        onValueChange: function (v) { onChange(v); refresh(); }
+      });
+    }
+
+    function show(v) { return v < 1 ? "Muted" : Math.round(v) + "%"; }
+
+    function slider(key, label, value, onSave) {
+      if (!ui.TableSliderRow || !volumeWorks) {
+        return toggle(key, label, "On = muted", value === 0, function (v) { onSave(v ? 0 : 100); });
+      }
+      return h(ui.TableSliderRow, {
+        key: key,
+        label: label,
+        value: value,
+        minValue: 0,
+        maxValue: 100,
+        step: 5,
+        formatValue: show,
+        onChange: function (v) {
+          // Save once the finger stops, not on every step.
+          clearTimeout(timers[key]);
+          timers[key] = setTimeout(function () { onSave(Math.round(v)); refresh(); }, 300);
+        }
+      });
     }
 
     return h(RN.ScrollView, {
       style: { flex: 1 },
       contentContainerStyle: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 48 }
     },
-      group("On = muted", [h(Switch, {
-        key: "all",
-        label: "Mute everything below",
-        value: allMuted,
-        onValueChange: function (value) {
-          rows.forEach(function (row) { storage[row[0]] = value; });
-          refresh();
-        }
-      })]),
+      group("Voice quality", [
+        toggle("full_quality", "Remove quality limit",
+          status.caps ? "Stops Discord lowering voice audio to mono / 32 kHz. Volume buttons still control call volume." : "Not available in this Discord version",
+          status.caps && option("full_quality", true),
+          function (v) { storage.full_quality = v; liftCaps(); }, !status.caps),
+        toggle("no_call_mode", "Turn off call mode (experimental)",
+          status.callMode ? "Stronger change. Volume buttons may switch to media, and Discord's speaker / headset picker stops working." : "Not available in this Discord version",
+          status.callMode && option("no_call_mode", false),
+          function (v) { storage.no_call_mode = v; applyCallMode(); }, !status.callMode)
+      ]),
+      group("Sound volume", [
+        slider("all", "Set everything below", Math.max.apply(null, rows.map(level)), function (v) {
+          rows.forEach(function (row) { storage["vol_" + row[0]] = v; });
+          preview(byKey.self_mute);
+        })
+      ]),
       GROUPS.map(function (entry) {
         return group(entry[0], entry[1].map(function (row) {
-          return h(Switch, {
-            key: row[0],
-            label: row[1],
-            subLabel: row[2] || undefined,
-            value: isMuted(row),
-            onValueChange: function (value) {
-              storage[row[0]] = value;
-              refresh();
-            }
+          return slider(row[0], row[1], level(row), function (v) {
+            storage["vol_" + row[0]] = v;
+            preview(row);
           });
         }));
       })
     );
   }
 
+  // ---- Start / stop -----------------------------------------------------------------
+
+  var WATCHED = ["SelectedChannelStore", "VoiceStateStore", "RTCConnectionStore", "ApplicationStreamingStore", "EmbeddedActivitiesStore", "FramesStore"];
+  var undo = [];
+
+  function stop() {
+    undo.splice(0).reverse().forEach(function (fn) { try { fn(); } catch (e) {} });
+    before = null;
+    changes = {};
+    setCallMode = next = null;
+    volumeWorks = false;
+    status.caps = status.callMode = false;
+  }
+
   return {
     onLoad: function () {
-      // Discord mobile already asks this store before playing a voice sound.
-      // It just has no menu for it, so we answer the question ourselves.
-      var store = vendetta.metro.findByStoreName("NotificationSettingsStore");
-      if (!store || typeof store.isSoundDisabled !== "function") {
+      var settingsStore = vendetta.metro.findByStoreName("NotificationSettingsStore");
+      if (!settingsStore || typeof settingsStore.isSoundDisabled !== "function") {
         vendetta.ui.toasts.showToast("Mute Voice Sounds: not compatible with this Discord version");
         throw new Error("NotificationSettingsStore.isSoundDisabled not found");
       }
-      unpatch = vendetta.patcher.after("isSoundDisabled", store, function (args, result) {
-        var row = bySound[args[0]];
-        return result || !!(row && isMuted(row));
+
+      WATCHED.concat(["AuthenticationStore", "MediaEngineStore"]).forEach(function (name) {
+        stores[name] = vendetta.metro.findByStoreName(name);
       });
+      WATCHED.forEach(function (name) {
+        var s = stores[name];
+        if (!s || typeof s.addChangeListener !== "function") return;
+        s.addChangeListener(safeTrack);
+        undo.push(function () { s.removeChangeListener(safeTrack); });
+      });
+      safeTrack();
+
+      undo.push(vendetta.patcher.after("isSoundDisabled", settingsStore, function (args, result) {
+        next = null;
+        if (result) return result;
+        try {
+          var volume = volumeFor(args[0]);
+          if (volume < 1) return true;
+          if (volume < 100) next = { sound: args[0], level: volume, time: Date.now() };
+        } catch (e) {}
+        return result;
+      }));
+
+      try { setupVolume(undo); } catch (e) { vendetta.logger.error("Volume setup failed", e); }
+      try { setupAudio(undo); } catch (e) { vendetta.logger.error("Voice quality setup failed", e); }
     },
     onUnload: function () {
-      if (unpatch) unpatch();
-      unpatch = null;
+      var inCallModeOff = setCallMode && option("no_call_mode", false) && ask("SelectedChannelStore", "getVoiceChannelId");
+      var original = setCallMode;
+      stop();
+      if (inCallModeOff) { try { original.call(audio, true); } catch (e) {} }
     },
     settings: Settings
   };

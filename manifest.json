@@ -1,6 +1,6 @@
 {
   "name": "Mute Voice Sounds",
-  "description": "Choose which voice channel sounds to mute: mute, deafen, join, leave and more.",
+  "description": "Set the volume of each voice channel sound, or mute it. Separate for you and other people. Also has voice quality options.",
   "authors": [
     {
       "name": "me",
@@ -8,7 +8,7 @@
     }
   ],
   "main": "index.js",
-  "hash": "3fae55b7f553f65cf914103274ed23b0610f1ba7a040c581d9bf1603ba67ba86",
+  "hash": "1c948140ac998b1393466dab43fa12638f1db94b0fd65585725d078aa0677d61",
   "vendetta": {
     "icon": "BellSlashIcon"
   }
