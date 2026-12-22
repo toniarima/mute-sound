@@ -1,14 +1,14 @@
 {
-  "name": "Mute Voice Sounds",
-  "description": "Version 13. Set the volume of each voice channel sound, better music quality in calls, and mic volume.",
+  "name": "Extra Audio Settings",
+  "description": "Version 14. Set the volume of each voice channel sound, better music quality in calls, and mic volume.",
   "authors": [
     {
       "name": "me",
       "id": "0"
     }
   ],
-  "main": "v13.js",
-  "hash": "9bc4de258877e88ad6031591f25fcf4515d86a231c5243e4128d213ef7fcc0ef",
+  "main": "v14.js",
+  "hash": "5330bcbec4bedb231256a1a840f30645e1ae72d63f87c003c0165b005b499fea",
   "vendetta": {
     "icon": "BellSlashIcon"
   }
