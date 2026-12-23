@@ -1,14 +1,14 @@
 {
   "name": "Extra Audio Settings",
-  "description": "Version 15. Set the volume of each voice channel sound, better music quality in calls, and mic volume.",
+  "description": "Version 16. Set the volume of each voice channel sound, better music quality in calls, and mic volume.",
   "authors": [
     {
       "name": "me",
       "id": "0"
     }
   ],
-  "main": "v15.js",
-  "hash": "a204541e214f96c3084ea1681dade4339123496de7781cc81af77c2c6d48f9ea",
+  "main": "v16.js",
+  "hash": "134c6b49145e57ab3b3551161a1c5fb40600ab171a866adfa1fbca356fc4bbde",
   "vendetta": {
     "icon": "BellSlashIcon"
   }
